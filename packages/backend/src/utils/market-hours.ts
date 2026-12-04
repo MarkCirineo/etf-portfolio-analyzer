@@ -87,6 +87,52 @@ export const getQuoteTtlMs = (openMarketTtlMs: number, date = new Date()) => {
 	return Math.max(session.msUntilNextOpen, openMarketTtlMs);
 };
 
+/** Mutual funds publish their one price a day (NAV) after the close, nearly all by 8pm ET. */
+const NAV_PUBLISHED_MINUTE = 20 * 60;
+/** When tonight's NAV is late, look again after this. */
+const NAV_LATE_RETRY_MS = 2 * 60 * 60 * 1000;
+const NAV_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long a mutual fund's NAV fetched now stays current: until 8pm ET on the next trading
+ * day it could change, which is tonight before 8pm on a trading day. `navDate` is the
+ * trading day the NAV is for (YYYY-MM-DD); if it is not today's after 8pm, the NAV is
+ * late and is looked for again shortly.
+ */
+export const getNavTtlMs = (navDate: string | null, date = new Date()) => {
+	const parts = getEasternDateParts(date);
+	const minutes = parts.hour * 60 + parts.minute;
+	const tradingDay = isTradingDay(parts.weekday) && !isMarketHoliday(parts);
+	const until = (day: CalendarDate) =>
+		toUtcFromEastern({
+			...day,
+			hour: Math.floor(NAV_PUBLISHED_MINUTE / 60),
+			minute: NAV_PUBLISHED_MINUTE % 60,
+			second: 0
+		}).getTime() - date.getTime();
+
+	if (tradingDay && minutes < NAV_PUBLISHED_MINUTE) {
+		return until(parts);
+	}
+
+	if (tradingDay && (navDate ?? "") < isoDate(parts)) {
+		return NAV_LATE_RETRY_MS;
+	}
+
+	for (let offset = 1; offset <= MAX_DAYS_TO_SCAN; offset += 1) {
+		const candidate = addDays(parts, offset);
+
+		if (isTradingDay(normalizeWeekday(parts.weekday + offset)) && !isMarketHoliday(candidate)) {
+			return until(candidate);
+		}
+	}
+
+	return NAV_FALLBACK_TTL_MS;
+};
+
+const isoDate = ({ year, month, day }: CalendarDate) =>
+	`${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+
 const resolveNextOpenLocalDate = (
 	parts: DateParts,
 	minutes: number,

@@ -150,7 +150,7 @@ const fromOkFiling = async (filing: FundFilingRecord): Promise<FundRecord> => {
 };
 
 /** In the SEC's mutual fund list and, as far as Nasdaq's directory knows, not exchange-traded. */
-const isUnlistedMutualFund = async (symbol: string): Promise<boolean> => {
+export const isUnlistedMutualFund = async (symbol: string): Promise<boolean> => {
 	const [etfs, mutualFunds] = await Promise.all([getEtfSymbols(), listFundTickers()]);
 	// Without the directory there is no telling an ETF share class from a mutual fund one
 	return etfs !== null && mutualFunds !== null && mutualFunds.has(symbol) && !etfs.has(symbol);
