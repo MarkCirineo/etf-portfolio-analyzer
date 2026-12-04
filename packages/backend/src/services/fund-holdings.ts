@@ -270,7 +270,11 @@ export const splitFilingHoldings = (
 				cusip: row.cusip,
 				weight: row.weight,
 				facePerDollar:
-					row.units === "PA" && row.balance !== null && row.valueUsd
+					// A principal in reais or euros is no dollar face value
+					row.units === "PA" &&
+					row.currency === "USD" &&
+					row.balance !== null &&
+					row.valueUsd
 						? row.balance / row.valueUsd
 						: null,
 				assetCategory: row.assetCategory,

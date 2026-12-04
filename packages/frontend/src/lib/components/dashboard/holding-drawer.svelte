@@ -9,7 +9,7 @@
 	} from "$lib/accounts";
 	import { directExposure, exposureByAccount, mainSource } from "$lib/dashboard";
 	import { formatMoney, formatPercent, formatPrice, formatShares } from "$lib/format";
-	import type { AccountSummary, AnalyzedHolding, ListAnalysis } from "$lib/types";
+	import type { AccountSummary, AnalyzedHolding, HoldingPath, ListAnalysis } from "$lib/types";
 	import { isFund } from "$lib/types";
 	import { cn } from "$lib/utils";
 
@@ -32,6 +32,20 @@
 		holding ? analysis.holdings.findIndex((entry) => entry.id === holding.id) + 1 : 0
 	);
 
+	/** " · via RNPGX 0.45%, RFNGX 0.31%": the underlying funds it comes through, largest first. */
+	const throughFunds = (paths: HoldingPath[]) => {
+		const named = (paths ?? []).filter((path) => path.funds.length > 0);
+
+		if (named.length === 0) {
+			return "";
+		}
+
+		const shown = named
+			.slice(0, 3)
+			.map((path) => `${path.funds.join(" → ")} ${formatPercent(path.weight)}`);
+		return ` · via ${shown.join(", ")}${named.length > 3 ? ` and ${named.length - 3} more` : ""}`;
+	};
+
 	/** Each way the user owns it: directly, and through each fund. */
 	const sources = $derived.by(() => {
 		if (!holding) return [];
@@ -42,7 +56,7 @@
 			exposure: via.exposure,
 			detail: `${formatPercent(via.weight)} of the fund · your ${via.etf} is ${formatMoney(
 				analysis.inputs.find((input) => input.symbol === via.etf)?.value
-			)}`,
+			)}${throughFunds(via.paths)}`,
 			color: colors.get(via.etf) ?? "#3F3F46",
 			weight: via.weight,
 			fundValue: analysis.inputs.find((input) => input.symbol === via.etf)?.value ?? null

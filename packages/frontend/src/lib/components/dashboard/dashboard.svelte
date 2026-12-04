@@ -8,7 +8,9 @@
 	import type { PortfolioView } from "$lib/stores/portfolio-view.svelte";
 	import type { AnalyzedHolding } from "$lib/types";
 	import AccountsStrip from "./accounts-strip.svelte";
+	import BondsCard from "./bonds-card.svelte";
 	import Breakdowns from "./breakdowns.svelte";
+	import FundTree from "./fund-tree.svelte";
 	import GrowthChart from "./growth-chart.svelte";
 	import HoldingDrawer from "./holding-drawer.svelte";
 	import HoldingsCard from "./holdings-card.svelte";
@@ -50,6 +52,13 @@
 				: inScope.map((account) => account.name).join(" + ")
 	);
 	const total = $derived(allAccounts.reduce((sum, account) => sum + account.value, 0));
+	const fundOfFunds = $derived(analysis.inputs.some((input) => input.underlyingFunds.length > 0));
+	const fromSec = $derived(
+		analysis.inputs.some((input) => input.kind === "mutual-fund") ||
+			analysis.inputs.some((input) =>
+				input.underlyingFunds.some((node) => node.source === "sec")
+			)
+	);
 </script>
 
 <div class="mx-auto flex max-w-7xl flex-col gap-6 px-4 pb-16 pt-8 sm:px-6">
@@ -138,11 +147,23 @@
 			</div>
 		{/if}
 
+		{#if fundOfFunds}
+			<FundTree {analysis} {colors} />
+		{/if}
+
 		<HoldingsExplorer {analysis} {colors} onopen={(holding) => (opened = holding)} />
 
+		{#if analysis.bonds.count > 0}
+			<BondsCard {analysis} />
+		{/if}
+
 		<p class="text-xs text-muted-foreground">
-			Fund holdings, sectors and history from etf.com · prices from Finnhub · share counts are
-			exposure divided by price.
+			Fund holdings, sectors and history from etf.com{fromSec
+				? " · mutual fund holdings from SEC Form N-PORT filings, quarterly and about two months old"
+				: ""} · prices from Finnhub{fromSec
+				? " · mutual fund prices (NAV) from Alpha Vantage"
+				: ""}
+			· share counts are exposure divided by price.
 		</p>
 	</div>
 </div>

@@ -34,7 +34,7 @@ const MIN_REQUEST_INTERVAL_MS = 150;
 const MAX_CONCURRENT_REQUESTS = 4;
 const DEFAULT_USER_AGENT = "etf-portfolio-analyzer";
 /** Bumped when the record shape changes; older cached records are fetched again. */
-const FILING_RECORD_VERSION = 1;
+const FILING_RECORD_VERSION = 2;
 
 export type FundSeries = {
 	cik: number;
@@ -60,9 +60,11 @@ export type FilingHolding = {
 	/** Percent of the fund's net assets, 0-100. Negative for short positions. */
 	weight: number;
 	valueUsd: number | null;
-	/** Shares (units "NS") or principal amount (units "PA"). */
+	/** Shares (units "NS") or principal amount (units "PA"), in `currency`. */
 	balance: number | null;
 	units: string | null;
+	/** ISO currency of the balance. */
+	currency: string | null;
 	assetCategory: string | null;
 	/** CORP, UST (Treasury), USGA (US agency), USGSE, MUN, NUSS (foreign sovereign), RF (a registered fund), … */
 	issuerCategory: string | null;
@@ -286,6 +288,7 @@ export const parseNport = (
 			valueUsd: toNumber(row.valUSD),
 			balance: toNumber(row.balance),
 			units: text(row.units),
+			currency: text(row.curCd) ?? text(row.currencyConditional?.curCd),
 			assetCategory: text(row.assetCat) ?? text(row.assetConditional?.assetCat),
 			issuerCategory: text(row.issuerCat) ?? text(row.issuerConditional?.issuerCat),
 			country: text(row.invCountry),

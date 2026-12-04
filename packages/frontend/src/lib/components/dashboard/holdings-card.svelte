@@ -17,6 +17,13 @@
 
 	const inputs = $derived([...analysis.inputs].sort((a, b) => (b.value ?? -1) - (a.value ?? -1)));
 
+	/** Funds whose expense ratio is unknown (mutual funds, for now), left out of the fee total. */
+	const unknownFees = $derived(
+		analysis.inputs
+			.filter((input) => isFund(input.kind) && input.expenseRatio === null)
+			.map((input) => input.symbol)
+	);
+
 	const describe = (input: ListInput) => {
 		if (isFund(input.kind)) {
 			return [
@@ -121,13 +128,20 @@
 	</ul>
 
 	<div class="mt-auto rounded-xl bg-muted/70 px-3.5 py-3 text-[13px] text-muted-foreground">
-		Weighted expense ratio
-		<span class="font-mono font-semibold tabular-nums text-foreground"
-			>{formatPercent(analysis.breakdown.fees.expenseRatio, 3)}</span
-		>
-		— about
-		<span class="font-mono font-semibold tabular-nums text-foreground"
-			>{formatCurrency(analysis.breakdown.fees.annual)}</span
-		> a year in fund fees.
+		{#if unknownFees.length > 0 && analysis.breakdown.fees.annual === 0}
+			Fund fees aren't available for {unknownFees.join(", ")}.
+		{:else}
+			Weighted expense ratio
+			<span class="font-mono font-semibold tabular-nums text-foreground"
+				>{formatPercent(analysis.breakdown.fees.expenseRatio, 3)}</span
+			>
+			— about
+			<span class="font-mono font-semibold tabular-nums text-foreground"
+				>{formatCurrency(analysis.breakdown.fees.annual)}</span
+			>
+			a year in fund fees{unknownFees.length > 0
+				? `, not counting ${unknownFees.join(", ")}, whose fees aren't available`
+				: ""}.
+		{/if}
 	</div>
 </section>
