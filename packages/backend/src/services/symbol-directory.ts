@@ -22,7 +22,7 @@ type Snapshot = { version: number; fetchedAt: number; listings: Listing[] };
 
 type Indexed = Listing & { symbolLower: string; words: string[]; minor: boolean };
 
-let memory: { snapshot: Snapshot; indexed: Indexed[] } | null = null;
+let memory: { snapshot: Snapshot; indexed: Indexed[]; etfSymbols: Set<string> } | null = null;
 let cacheRead: Promise<void> | null = null;
 let pending: Promise<void> | null = null;
 let lastFailureAt = 0;
@@ -42,6 +42,25 @@ export const searchListings = async (query: string, limit = 10): Promise<Listing
 	}
 
 	return memory ? rank(memory.indexed, query, limit) : null;
+};
+
+/**
+ * US-listed ETF tickers, for telling which of a fund's holdings are themselves funds;
+ * null while the directory is unavailable.
+ */
+export const getEtfSymbols = async (): Promise<Set<string> | null> => {
+	if (!memory) {
+		cacheRead ??= loadCached();
+		await cacheRead;
+	}
+
+	if (!memory) {
+		await refresh();
+	} else if (Date.now() - memory.snapshot.fetchedAt >= REFRESH_AFTER_MS) {
+		void refresh();
+	}
+
+	return memory?.etfSymbols ?? null;
 };
 
 /**
@@ -99,7 +118,10 @@ const remember = (snapshot: Snapshot) => {
 				.split(/[^a-z0-9]+/)
 				.filter(Boolean),
 			minor: MINOR_ISSUE.test(listing.name)
-		}))
+		})),
+		etfSymbols: new Set(
+			snapshot.listings.filter((listing) => listing.etf).map((listing) => listing.symbol)
+		)
 	};
 };
 

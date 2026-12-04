@@ -10,6 +10,7 @@
 	import { directExposure, exposureByAccount, mainSource } from "$lib/dashboard";
 	import { formatMoney, formatPercent, formatPrice, formatShares } from "$lib/format";
 	import type { AccountSummary, AnalyzedHolding, ListAnalysis } from "$lib/types";
+	import { isFund } from "$lib/types";
 	import { cn } from "$lib/utils";
 
 	let {
@@ -66,7 +67,7 @@
 			? analysis.inputs
 					.filter(
 						(input) =>
-							input.kind === "etf" &&
+							isFund(input.kind) &&
 							!holding.viaEtfs.some((via) => via.etf === input.symbol)
 					)
 					.map((input) => input.symbol)

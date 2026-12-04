@@ -30,6 +30,8 @@ const ERROR_TTL_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 60 * 1000;
 /** The SEC allows 10 requests a second; stay well under it. */
 const MIN_REQUEST_INTERVAL_MS = 150;
+/** Filings run to megabytes, so a few download at once rather than one after another. */
+const MAX_CONCURRENT_REQUESTS = 4;
 const DEFAULT_USER_AGENT = "etf-portfolio-analyzer";
 /** Bumped when the record shape changes; older cached records are fetched again. */
 const FILING_RECORD_VERSION = 1;
@@ -94,7 +96,8 @@ let tickerRefresh: Promise<void> | null = null;
 let lastTickerFailureAt = 0;
 
 const inFlight = new Map<string, Promise<FundFilingRecord>>();
-let requestQueue: Promise<unknown> = Promise.resolve();
+let activeRequests = 0;
+const waitingForSlot: (() => void)[] = [];
 let lastRequestAt = 0;
 
 /** The mutual fund series and share class a ticker names, or null when it is not one. */
@@ -363,16 +366,25 @@ const rememberTickers = (snapshot: TickerSnapshot) => {
 	tickerMemory = { snapshot, bySymbol };
 };
 
-/** GETs a sec.gov URL as text, one request at a time and spaced out per the SEC's limits. */
-const secText = (url: string | URL): Promise<string> => {
-	const run = requestQueue.then(async () => {
-		const wait = lastRequestAt + MIN_REQUEST_INTERVAL_MS - Date.now();
+/**
+ * GETs a sec.gov URL as text. At most MAX_CONCURRENT_REQUESTS at once, each started at
+ * least MIN_REQUEST_INTERVAL_MS after the last, per the SEC's fair-access limits.
+ */
+const secText = async (url: string | URL): Promise<string> => {
+	while (activeRequests >= MAX_CONCURRENT_REQUESTS) {
+		await new Promise<void>((resolve) => waitingForSlot.push(resolve));
+	}
 
-		if (wait > 0) {
-			await new Promise((resolve) => setTimeout(resolve, wait));
+	activeRequests += 1;
+
+	try {
+		// Claim a start time before waiting, so concurrent callers space out among themselves
+		const startAt = Math.max(Date.now(), lastRequestAt + MIN_REQUEST_INTERVAL_MS);
+		lastRequestAt = startAt;
+
+		if (startAt > Date.now()) {
+			await new Promise((resolve) => setTimeout(resolve, startAt - Date.now()));
 		}
-
-		lastRequestAt = Date.now();
 
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -391,11 +403,10 @@ const secText = (url: string | URL): Promise<string> => {
 		} finally {
 			clearTimeout(timeout);
 		}
-	});
-
-	requestQueue = run.catch(() => undefined);
-
-	return run;
+	} finally {
+		activeRequests -= 1;
+		waitingForSlot.shift()?.();
+	}
 };
 
 const errorRecord = (series: FundSeries | null, error: string): FundFilingRecord => {

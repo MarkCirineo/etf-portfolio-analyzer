@@ -56,7 +56,7 @@ export type Backtest = {
 /** One priced position as analyzeList sees it. */
 export type PricedInput = {
 	symbol: string;
-	kind: "etf" | "stock" | "unknown";
+	kind: "etf" | "mutual-fund" | "stock" | "unknown";
 	value: number | null;
 };
 

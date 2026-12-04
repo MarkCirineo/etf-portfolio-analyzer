@@ -62,7 +62,28 @@ export type PriceStatus =
 	/** A US-style ticker registered to a differently named company; not priced. */
 	| "unconfirmed-listing";
 
-export type InputKind = "etf" | "stock" | "unknown";
+export type InputKind = "etf" | "mutual-fund" | "stock" | "unknown";
+
+/** ETFs and mutual funds are both looked through to what they hold. */
+export const isFund = (kind: InputKind) => kind === "etf" || kind === "mutual-fund";
+
+/** A fund reached while looking through a fund in the list. */
+export type FundNode = {
+	symbol: string;
+	name: string | null;
+	kind: "etf" | "mutual-fund" | null;
+	source: "etf.com" | "alphavantage" | "sec" | null;
+	asOf: string | null;
+	/** Percent of the list's fund; 100 for the list's fund itself. */
+	weight: number;
+	depth: number;
+	parent: string | null;
+	status: "expanded" | "failed" | "too-deep" | "cycle";
+	holdingsCount: number;
+};
+
+/** How a security is reached: the funds between the list's fund and the security. */
+export type HoldingPath = { funds: string[]; weight: number };
 
 /** One row of the list as the user entered it, priced. */
 export type ListInput = {
@@ -79,18 +100,39 @@ export type ListInput = {
 	holdingsCount: number | null;
 	holdingsAsOf: string | null;
 	leveraged: boolean;
-	/** Percent of the ETF's weight the holdings provider accounted for; null for non-ETFs. */
+	/** Percent of the fund's weight the holdings data accounted for; null for non-funds. */
 	weightCovered: number | null;
+	name: string | null;
+	/** The funds this fund holds, looked through; empty when it holds none. */
+	underlyingFunds: FundNode[];
 	/** Percent per year; null for stocks and when the fund profile is unavailable. */
 	expenseRatio: number | null;
 	distributionYield: number | null;
 };
 
 export type EtfContribution = {
+	/** The fund in the list (an ETF or a mutual fund). */
 	etf: string;
-	/** Percent of the ETF this holding represents. */
+	/** Percent of that fund this holding represents, through every fund it holds. */
 	weight: number;
 	exposure: number;
+	paths: HoldingPath[];
+};
+
+export type AnalyzedBond = {
+	id: string;
+	name: string;
+	title: string | null;
+	cusip: string | null;
+	type: string;
+	country: string | null;
+	maturityDate: string | null;
+	couponRate: number | null;
+	exposure: number;
+	percentOfPortfolio: number;
+	/** Face value the exposure amounts to: the bond equivalent of a share count. */
+	faceValue: number | null;
+	viaFunds: { fund: string; exposure: number }[];
 };
 
 /** One security the user is exposed to, directly and/or through ETFs. */
@@ -128,6 +170,11 @@ export type ListAnalysis = {
 	holdings: AnalyzedHolding[];
 	tail: ExposureBucket & { count: number };
 	cashAndOther: ExposureBucket & { items: { name: string; exposure: number }[] };
+	bonds: ExposureBucket & {
+		count: number;
+		byType: { name: string; exposure: number; percentOfPortfolio: number }[];
+		items: AnalyzedBond[];
+	};
 	unaccounted: ExposureBucket & {
 		byInput: { symbol: string; exposure: number; weightMissing: number }[];
 	};

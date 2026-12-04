@@ -2,6 +2,7 @@
 	import Wallet from "@lucide/svelte/icons/wallet";
 	import { plural, formatCurrency, formatMoney, formatPercent, formatShares } from "$lib/format";
 	import type { AccountSummary, ListAnalysis, ListInput } from "$lib/types";
+	import { isFund } from "$lib/types";
 
 	let {
 		analysis,
@@ -17,7 +18,7 @@
 	const inputs = $derived([...analysis.inputs].sort((a, b) => (b.value ?? -1) - (a.value ?? -1)));
 
 	const describe = (input: ListInput) => {
-		if (input.kind === "etf") {
+		if (isFund(input.kind)) {
 			return [
 				input.holdingsCount !== null ? plural(input.holdingsCount, "holding") : null,
 				input.expenseRatio !== null ? `${formatPercent(input.expenseRatio)} fee` : null,
@@ -91,9 +92,11 @@
 						<span class="text-xs font-normal text-muted-foreground">
 							{input.kind === "etf"
 								? "ETF"
-								: input.kind === "stock"
-									? "Stock"
-									: "Unknown"} ·
+								: input.kind === "mutual-fund"
+									? "Mutual fund"
+									: input.kind === "stock"
+										? "Stock"
+										: "Unknown"} ·
 							{formatShares(input.shares, 4)} shares
 						</span>
 					</div>
