@@ -10,7 +10,8 @@ const MAX_QUERY_LENGTH = 50;
 
 /**
  * Ticker search for the add-a-holding field, by ticker or company name. Runs against
- * Nasdaq's daily list of US listings held in memory, so it is instant and free.
+ * Nasdaq's daily list of US listings and the SEC's mutual fund share classes, held in
+ * memory, so it is instant and free.
  */
 router.get(
 	"/",
@@ -37,7 +38,7 @@ router.get(
 			const result = listings.map((listing) => ({
 				symbol: listing.symbol,
 				description: listing.name,
-				type: listing.etf ? "ETF" : "Stock"
+				type: listing.mutualFund ? "Mutual fund" : listing.etf ? "ETF" : "Stock"
 			}));
 
 			res.status(200).send({ data: { count: result.length, result } });

@@ -1,5 +1,6 @@
 import logger from "@logger";
 import { redisGetJSON, redisSetJSON } from "@redis";
+import { getMutualFundListings, type MutualFundListing } from "@services/mutual-fund-directory";
 
 /**
  * Every US-listed security (Nasdaq, NYSE, Arca, Cboe) with its full name and an ETF flag,
@@ -16,13 +17,25 @@ const RETRY_AFTER_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 const SNAPSHOT_VERSION = 1;
 
-export type Listing = { symbol: string; name: string; etf: boolean };
+export type Listing = {
+	symbol: string;
+	name: string;
+	etf: boolean;
+	/** A mutual fund share class, which trades at its daily NAV rather than on an exchange. */
+	mutualFund?: boolean;
+};
 
 type Snapshot = { version: number; fetchedAt: number; listings: Listing[] };
 
 type Indexed = Listing & { symbolLower: string; words: string[]; minor: boolean };
 
-let memory: { snapshot: Snapshot; indexed: Indexed[]; etfSymbols: Set<string> } | null = null;
+let memory: {
+	snapshot: Snapshot;
+	indexed: Indexed[];
+	symbols: Set<string>;
+	etfSymbols: Set<string>;
+} | null = null;
+let mutualFundIndex: { source: MutualFundListing[]; indexed: Indexed[] } | null = null;
 let cacheRead: Promise<void> | null = null;
 let pending: Promise<void> | null = null;
 let lastFailureAt = 0;
@@ -41,7 +54,35 @@ export const searchListings = async (query: string, limit = 10): Promise<Listing
 		void refresh();
 	}
 
-	return memory ? rank(memory.indexed, query, limit) : null;
+	if (!memory) {
+		return null;
+	}
+
+	// Mutual funds are searched too; a failure there only costs those results
+	const mutualFunds = await getMutualFundListings().catch(() => null);
+
+	return rank([memory.indexed, indexMutualFunds(mutualFunds, memory.symbols)], query, limit);
+};
+
+/** Share classes Nasdaq already lists (ETF classes of a mutual fund, like VTI) are left out. */
+const indexMutualFunds = (
+	listings: MutualFundListing[] | null,
+	exchangeSymbols: Set<string>
+): Indexed[] => {
+	if (!listings) {
+		return [];
+	}
+
+	if (mutualFundIndex?.source !== listings) {
+		mutualFundIndex = {
+			source: listings,
+			indexed: listings
+				.filter((listing) => !exchangeSymbols.has(listing.symbol))
+				.map((listing) => index({ ...listing, etf: false, mutualFund: true }))
+		};
+	}
+
+	return mutualFundIndex.indexed;
 };
 
 /**
@@ -68,7 +109,7 @@ export const getEtfSymbols = async (): Promise<Set<string> | null> => {
  * every word of the query. Ordinary shares and funds come before warrants, rights, units
  * and preferreds, then shorter tickers and names.
  */
-const rank = (indexed: Indexed[], query: string, limit: number): Listing[] => {
+const rank = (sources: Indexed[][], query: string, limit: number): Listing[] => {
 	const needle = query.trim().toLowerCase();
 	const tokens = needle.split(/[^a-z0-9]+/).filter(Boolean);
 
@@ -78,7 +119,7 @@ const rank = (indexed: Indexed[], query: string, limit: number): Listing[] => {
 
 	const scored: { entry: Indexed; score: number }[] = [];
 
-	for (const entry of indexed) {
+	for (const entry of sources.flat()) {
 		let score: number;
 
 		if (entry.symbolLower === needle) {
@@ -102,23 +143,31 @@ const rank = (indexed: Indexed[], query: string, limit: number): Listing[] => {
 				a.entry.name.length - b.entry.name.length
 		)
 		.slice(0, limit)
-		.map(({ entry }) => ({ symbol: entry.symbol, name: entry.name, etf: entry.etf }));
+		.map(({ entry }) => ({
+			symbol: entry.symbol,
+			name: entry.name,
+			etf: entry.etf,
+			...(entry.mutualFund && { mutualFund: true })
+		}));
 };
 
 const MINOR_ISSUE = /\b(warrants?|rights?|units?|preferred|depositary shares? each|notes? due)\b/i;
 
+const index = (listing: Listing): Indexed => ({
+	...listing,
+	symbolLower: listing.symbol.toLowerCase(),
+	words: listing.name
+		.toLowerCase()
+		.split(/[^a-z0-9]+/)
+		.filter(Boolean),
+	minor: MINOR_ISSUE.test(listing.name)
+});
+
 const remember = (snapshot: Snapshot) => {
 	memory = {
 		snapshot,
-		indexed: snapshot.listings.map((listing) => ({
-			...listing,
-			symbolLower: listing.symbol.toLowerCase(),
-			words: listing.name
-				.toLowerCase()
-				.split(/[^a-z0-9]+/)
-				.filter(Boolean),
-			minor: MINOR_ISSUE.test(listing.name)
-		})),
+		indexed: snapshot.listings.map(index),
+		symbols: new Set(snapshot.listings.map((listing) => listing.symbol)),
 		etfSymbols: new Set(
 			snapshot.listings.filter((listing) => listing.etf).map((listing) => listing.symbol)
 		)
