@@ -10,6 +10,7 @@ import {
 	type FilingHolding,
 	type FundFilingRecord
 } from "@services/fund-filings";
+import { findFundTickersByName } from "@services/mutual-fund-directory";
 import { getEtfSymbols } from "@services/symbol-directory";
 import { securityKey } from "@utils/security-identity";
 
@@ -86,6 +87,7 @@ const FUND_NAME_PATTERN =
 const BOND_CATEGORIES = new Set(["DBT", "LON", "SN"]);
 /** N-PORT's issuer category for a registered investment company (another fund). */
 const FUND_ISSUER_CATEGORY = "RF";
+const MONEY_MARKET_TICKER = /^[A-Z]{3}XX$/;
 
 /**
  * etf.com first, since it covers ETFs best and is what the app has always used; the SEC
@@ -135,14 +137,17 @@ const fromFiling = async (symbol: string): Promise<FundRecord | null> => {
 };
 
 const fromOkFiling = async (filing: FundFilingRecord): Promise<FundRecord> => {
-	const fundTickers = await knownFundTickers();
+	const [fundTickers, tickersByName] = await Promise.all([
+		knownFundTickers(),
+		resolveUntickeredFunds(filing.holdings)
+	]);
 
 	return {
 		status: "fund",
 		kind: "mutual-fund",
 		name: filing.seriesName,
 		source: "sec",
-		...splitFilingHoldings(filing.holdings, fundTickers),
+		...splitFilingHoldings(filing.holdings, fundTickers, tickersByName),
 		totalRows: filing.holdings.length,
 		asOf: filing.asOf,
 		leveraged: false
@@ -188,9 +193,51 @@ const fromEtfRecord = async (record: EtfHoldingsRecord): Promise<FundRecord> => 
 	};
 };
 
+/**
+ * Tickers for the funds a filing lists without one, by the name it gives (Vanguard's
+ * target-date funds do this). The fund's ETF share class is preferred where it has one:
+ * its holdings then come from etf.com, as for the same ETF held directly, so the two
+ * line up security by security, and it brings an etf.com profile.
+ */
+const resolveUntickeredFunds = async (rows: FilingHolding[]): Promise<Map<string, string>> => {
+	const names = new Set(
+		rows
+			.filter(
+				(row) =>
+					row.ticker === null &&
+					row.issuerCategory === FUND_ISSUER_CATEGORY &&
+					(row.assetCategory === "EC" || row.assetCategory === null)
+			)
+			.map((row) => row.name)
+	);
+	const resolved = new Map<string, string>();
+
+	if (names.size === 0) {
+		return resolved;
+	}
+
+	const etfs = await getEtfSymbols();
+
+	for (const name of names) {
+		// Money market funds (US tickers ending in XX) file no N-PORT, and are cash anyway
+		const symbols = (await findFundTickersByName(name)).filter(
+			(symbol) => !MONEY_MARKET_TICKER.test(symbol)
+		);
+		const ticker = symbols.find((symbol) => etfs?.has(symbol)) ?? symbols[0];
+
+		if (ticker) {
+			resolved.set(name, ticker);
+		}
+	}
+
+	return resolved;
+};
+
 export const splitFilingHoldings = (
 	rows: FilingHolding[],
-	fundTickers: Set<string> | null
+	fundTickers: Set<string> | null,
+	/** Tickers for funds the filing names without one. */
+	tickersByName: Map<string, string> = new Map()
 ): Pick<FundRecord, "holdings" | "bonds" | "funds" | "nonEquity"> => {
 	const holdings = new Map<string, EtfHolding>();
 	const bonds = new Map<string, BondHolding>();
@@ -214,10 +261,12 @@ export const splitFilingHoldings = (
 			(row.ticker !== null && isChildFund(row.ticker, row.name, fundTickers));
 
 		if (isFund && (category === "EC" || category === "")) {
-			if (row.ticker) {
-				const existing = funds.get(row.ticker);
-				funds.set(row.ticker, {
-					symbol: row.ticker,
+			const ticker = row.ticker ?? tickersByName.get(row.name) ?? null;
+
+			if (ticker) {
+				const existing = funds.get(ticker);
+				funds.set(ticker, {
+					symbol: ticker,
 					name: row.name,
 					weight: round((existing?.weight ?? 0) + row.weight)
 				});

@@ -40,17 +40,7 @@ let memo: { tickers: unknown; names: unknown; listings: MutualFundListing[] } | 
 
 /** Every mutual fund share class with a ticker, named where the SEC's report names it. */
 export const getMutualFundListings = async (): Promise<MutualFundListing[] | null> => {
-	if (!names) {
-		cacheRead ??= loadCached();
-		await cacheRead;
-	}
-
-	if (!names) {
-		await refresh();
-	} else if (Date.now() - names.fetchedAt >= REFRESH_AFTER_MS) {
-		void refresh();
-	}
-
+	await ensureNames();
 	const tickers = await listFundTickers();
 
 	if (!tickers) {
@@ -71,6 +61,100 @@ export const getMutualFundListings = async (): Promise<MutualFundListing[] | nul
 	}
 
 	return memo.listings;
+};
+
+/**
+ * Index providers fund names carry and drop: Vanguard renamed its Total Stock Market Index
+ * Fund to "Vanguard Morningstar Total Stock Market Index Fund" after the yearly report came
+ * out, and filings use the new name.
+ */
+const INDEX_PROVIDER_WORDS = new Set(["morningstar", "crsp", "ftse", "msci"]);
+
+let nameIndex: {
+	tickers: unknown;
+	names: unknown;
+	exact: Map<string, Set<string>>;
+	loose: Map<string, Set<string>>;
+	symbolsBySeries: Map<string, string[]>;
+} | null = null;
+
+/**
+ * Every share-class ticker of the fund a filing names without a ticker ("Vanguard Total
+ * Bond Market II Index Fund"): Vanguard's target-date funds list the funds they hold by
+ * CUSIP and name alone. Matched on the series name in the SEC's report, then again with
+ * index providers' names dropped; empty unless exactly one fund matches.
+ */
+export const findFundTickersByName = async (name: string): Promise<string[]> => {
+	await ensureNames();
+	const tickers = await listFundTickers();
+
+	if (!names || !tickers) {
+		return [];
+	}
+
+	if (nameIndex?.tickers !== tickers || nameIndex?.names !== names) {
+		const symbolsBySeries = new Map<string, string[]>();
+
+		for (const fund of tickers.values()) {
+			const symbols = symbolsBySeries.get(fund.seriesId) ?? [];
+			symbols.push(fund.symbol.toUpperCase());
+			symbolsBySeries.set(fund.seriesId, symbols);
+		}
+
+		const exact = new Map<string, Set<string>>();
+		const loose = new Map<string, Set<string>>();
+		const index = (map: Map<string, Set<string>>, key: string, seriesId: string) =>
+			map.set(key, (map.get(key) ?? new Set()).add(seriesId));
+
+		for (const [seriesId, seriesName] of Object.entries(names.bySeries)) {
+			// A fund with no ticker could not be looked up anyway
+			if (symbolsBySeries.has(seriesId)) {
+				index(exact, normalizeFundName(seriesName), seriesId);
+				index(loose, looseFundName(seriesName), seriesId);
+			}
+		}
+
+		nameIndex = { tickers, names, exact, loose, symbolsBySeries };
+	}
+
+	const matches = [
+		nameIndex.exact.get(normalizeFundName(name)),
+		nameIndex.loose.get(looseFundName(name))
+	].find((match) => match !== undefined && match.size > 0);
+
+	if (!matches || matches.size !== 1) {
+		return [];
+	}
+
+	const [seriesId] = matches;
+	return [...(nameIndex.symbolsBySeries.get(seriesId) ?? [])].sort();
+};
+
+export const normalizeFundName = (name: string) =>
+	name
+		.toLowerCase()
+		.replace(/&/g, " and ")
+		.replace(/[^a-z0-9]+/g, " ")
+		.trim()
+		.replace(/^the /, "");
+
+const looseFundName = (name: string) =>
+	normalizeFundName(name)
+		.split(" ")
+		.filter((word) => !INDEX_PROVIDER_WORDS.has(word))
+		.join(" ");
+
+const ensureNames = async () => {
+	if (!names) {
+		cacheRead ??= loadCached();
+		await cacheRead;
+	}
+
+	if (!names) {
+		await refresh();
+	} else if (Date.now() - names.fetchedAt >= REFRESH_AFTER_MS) {
+		void refresh();
+	}
 };
 
 const loadCached = async () => {
