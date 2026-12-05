@@ -1,7 +1,9 @@
 import type { ListContent } from "@db/tables/List";
 import type { EtfHoldingsRecord } from "@services/etf-holdings";
 import { getFundRecord, type BondHolding, type FundRecord } from "@services/fund-holdings";
+import { getMutualFundExpenseRatio } from "@services/fund-fees";
 import { getFundProfile, type FundProfile } from "@services/fund-profile";
+import { rollUpProfile } from "@services/fund-rollup";
 import { getGicsClassifier, type GicsClassifier } from "@services/gics";
 import {
 	buildPortfolioBreakdown,
@@ -221,6 +223,31 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 				? lookThrough(entry.symbol, records[index])
 				: Promise.resolve(null)
 		)
+	);
+
+	// etf.com has no profile for a mutual fund, so one is worked out from its holdings, and
+	// its fee comes from its SEC shareholder report
+	await Promise.all(
+		entries.map(async (entry, index) => {
+			const look = looks[index];
+
+			if (!look || records[index].kind !== "mutual-fund") {
+				return;
+			}
+
+			if (profiles.get(entry.symbol)?.status === "etf") {
+				return;
+			}
+
+			const [profile, expenseRatio] = await Promise.all([
+				rollUpProfile(entry.symbol, look),
+				getMutualFundExpenseRatio(entry.symbol)
+			]);
+
+			if (profile) {
+				profiles.set(entry.symbol, { ...profile, expenseRatio });
+			}
+		})
 	);
 
 	// 1. Price the list's own symbols. Everything downstream hangs off these.

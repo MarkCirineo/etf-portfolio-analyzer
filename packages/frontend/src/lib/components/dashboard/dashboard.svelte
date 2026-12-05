@@ -159,7 +159,7 @@
 
 		<p class="text-xs text-muted-foreground">
 			Fund holdings, sectors and history from etf.com{fromSec
-				? " · mutual fund holdings from SEC Form N-PORT filings, quarterly and about two months old"
+				? " · mutual fund holdings and countries from SEC Form N-PORT filings, quarterly and about two months old · mutual fund fees from their SEC shareholder reports"
 				: ""} · prices from Finnhub{fromSec
 				? " · mutual fund prices (NAV) from Alpha Vantage"
 				: ""}

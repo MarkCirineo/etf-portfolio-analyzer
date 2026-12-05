@@ -373,7 +373,7 @@ const rememberTickers = (snapshot: TickerSnapshot) => {
  * GETs a sec.gov URL as text. At most MAX_CONCURRENT_REQUESTS at once, each started at
  * least MIN_REQUEST_INTERVAL_MS after the last, per the SEC's fair-access limits.
  */
-const secText = async (url: string | URL): Promise<string> => {
+export const secText = async (url: string | URL): Promise<string> => {
 	while (activeRequests >= MAX_CONCURRENT_REQUESTS) {
 		await new Promise<void>((resolve) => waitingForSlot.push(resolve));
 	}

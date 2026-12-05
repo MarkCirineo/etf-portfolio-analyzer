@@ -297,7 +297,8 @@ export const splitFilingHoldings = (
 					symbol,
 					name: row.name,
 					weight: row.weight,
-					usStyleTicker: row.ticker !== null && US_SYMBOL_PATTERN.test(row.ticker)
+					usStyleTicker: row.ticker !== null && US_SYMBOL_PATTERN.test(row.ticker),
+					country: row.country
 				});
 			}
 			continue;

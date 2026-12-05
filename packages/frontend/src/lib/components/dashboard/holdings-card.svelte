@@ -17,7 +17,7 @@
 
 	const inputs = $derived([...analysis.inputs].sort((a, b) => (b.value ?? -1) - (a.value ?? -1)));
 
-	/** Funds whose expense ratio is unknown (mutual funds, for now), left out of the fee total. */
+	/** Funds whose expense ratio is unknown, left out of the fee total. */
 	const unknownFees = $derived(
 		analysis.inputs
 			.filter((input) => isFund(input.kind) && input.expenseRatio === null)

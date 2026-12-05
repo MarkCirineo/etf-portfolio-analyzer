@@ -1,14 +1,19 @@
 import config from "@config";
 import logger from "@logger";
 import { redisGetJSON, redisSetJSON } from "@redis";
+import { normalizeCountryName } from "@utils/countries";
 
 /** Name → percent of the fund (0-100). */
 export type Breakdown = { name: string; weight: number }[];
 
 /** Fund-level facts from etf.com, fetched through the holdings service. */
 export type FundProfile = {
-	/** "not-etf" is a definitive answer from the provider (a stock, or an unknown symbol). */
-	status: "etf" | "not-etf" | "error";
+	/**
+	 * "not-etf" is a definitive answer from the provider (a stock, or an unknown symbol).
+	 * "look-through": not from etf.com but worked out from a mutual fund's holdings and the
+	 * funds it holds (fund-rollup.ts); never cached here.
+	 */
+	status: "etf" | "not-etf" | "error" | "look-through";
 	issuer: string | null;
 	/** ISO date. */
 	inceptionDate: string | null;
@@ -23,6 +28,11 @@ export type FundProfile = {
 	priceToBook: number | null;
 	/** Dollars. */
 	weightedAvgMarketCap: number | null;
+	/**
+	 * Percent of the fund that P/E, P/B and weighted market cap describe. Absent means all
+	 * of it; a look-through profile may only know them for the funds it holds that are ETFs.
+	 */
+	valuationCoverage?: number;
 	/** FactSet's economic sectors ("Finance", "Electronic Technology", …), as the provider reports them. */
 	sectors: Breakdown;
 	countries: Breakdown;
@@ -179,7 +189,12 @@ export const parseProfile = (sections: Record<string, unknown>, fetchedAt: numbe
 		priceToBook: parsePositive(portfolio.pb),
 		weightedAvgMarketCap: parseMoney(portfolio.weightedAvgMarketCap),
 		sectors: parseBreakdown(sections.sectors, "weight"),
-		countries: parseBreakdown(sections.countries, "weight"),
+		countries: mergeRows(
+			parseBreakdown(sections.countries, "weight").map((row) => ({
+				...row,
+				name: normalizeCountryName(row.name)
+			}))
+		),
 		regions: parseBreakdown(sections.regions, "weight"),
 		marketCap: parseBreakdown(sections.marketCap, "value"),
 		growth: parseGrowth(sections.growth),
@@ -225,6 +240,19 @@ const parseBreakdown = (rows: unknown, valueKey: "weight" | "value"): Breakdown 
 	}
 
 	return result.sort((a, b) => b.weight - a.weight);
+};
+
+/** Rows that came to share a name after normalising, summed. */
+const mergeRows = (rows: Breakdown): Breakdown => {
+	const byName = new Map<string, number>();
+
+	for (const row of rows) {
+		byName.set(row.name, (byName.get(row.name) ?? 0) + row.weight);
+	}
+
+	return Array.from(byName, ([name, weight]) => ({ name, weight })).sort(
+		(a, b) => b.weight - a.weight
+	);
 };
 
 const parseGrowth = (rows: unknown): FundProfile["growth"] => {

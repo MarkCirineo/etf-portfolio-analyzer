@@ -16,6 +16,8 @@ export type EtfHolding = {
 	 * too. Pricing also checks the name against the SEC's register (us-listings.ts).
 	 */
 	usStyleTicker: boolean;
+	/** ISO country code, from SEC filings; etf.com does not give one per holding. */
+	country?: string | null;
 };
 
 /** Cash, treasuries, swaps and other rows the fund reports without a ticker. */

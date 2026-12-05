@@ -54,6 +54,8 @@ export type LookThrough = {
 	tree: FundNode[];
 	/** Oldest holdings date among the funds visited. */
 	oldestAsOf: string | null;
+	/** The holdings record of every fund looked through, by symbol. */
+	records: Map<string, FundRecord>;
 };
 
 /**
@@ -72,7 +74,8 @@ export const lookThrough = async (
 		nonEquity: new Map(),
 		missing: 0,
 		tree: [],
-		oldestAsOf: null
+		oldestAsOf: null,
+		records: new Map()
 	};
 
 	await walk(result, symbol, record, 1, 0, [symbol], fetchRecord, null);
@@ -103,6 +106,7 @@ const walk = async (
 	parent: string | null
 ) => {
 	result.tree.push(node(symbol, record, scale, depth, parent, "expanded"));
+	result.records.set(symbol, record);
 
 	if (record.asOf && (!result.oldestAsOf || record.asOf < result.oldestAsOf)) {
 		result.oldestAsOf = record.asOf;
