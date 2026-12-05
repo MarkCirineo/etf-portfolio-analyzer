@@ -203,6 +203,12 @@ const computeValuation = (
 	// A look-through profile's ratios may describe only part of the fund (the ETFs it holds)
 	const describedValue = (input: PricedInput & { value: number }) =>
 		(input.value * (profiles.get(input.symbol)?.valuationCoverage ?? 100)) / 100;
+	// A mutual fund's market caps can be known for stocks whose P/E is not
+	const capDescribedValue = (input: PricedInput & { value: number }) => {
+		const profile = profiles.get(input.symbol);
+		const coverage = profile?.marketCapCoverage ?? profile?.valuationCoverage ?? 100;
+		return (input.value * coverage) / 100;
+	};
 
 	const harmonic = (pick: (profile: FundProfile) => number | null) => {
 		let weight = 0;
@@ -230,8 +236,7 @@ const computeValuation = (
 
 	for (const input of priced) {
 		const cap = profiles.get(input.symbol)?.weightedAvgMarketCap ?? null;
-
-		const value = describedValue(input);
+		const value = capDescribedValue(input);
 
 		if (cap !== null && cap > 0 && value > 0) {
 			capWeight += value;

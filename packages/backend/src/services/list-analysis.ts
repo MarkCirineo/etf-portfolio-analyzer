@@ -3,7 +3,7 @@ import type { EtfHoldingsRecord } from "@services/etf-holdings";
 import { getFundRecord, type BondHolding, type FundRecord } from "@services/fund-holdings";
 import { getMutualFundExpenseRatio } from "@services/fund-fees";
 import { getFundProfile, type FundProfile } from "@services/fund-profile";
-import { rollUpProfile } from "@services/fund-rollup";
+import { findEtfShareClass, rollUpProfile } from "@services/fund-rollup";
 import { getGicsClassifier, type GicsClassifier } from "@services/gics";
 import {
 	buildPortfolioBreakdown,
@@ -225,8 +225,9 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 		)
 	);
 
-	// etf.com has no profile for a mutual fund, so one is worked out from its holdings, and
-	// its fee comes from its SEC shareholder report
+	// etf.com has no profile for a mutual fund. One with an ETF share class (VTSAX's VTI)
+	// takes the ETF's; the rest are worked out from their holdings. The fee is the share
+	// class's own, from its SEC shareholder report
 	await Promise.all(
 		entries.map(async (entry, index) => {
 			const look = looks[index];
@@ -239,10 +240,13 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 				return;
 			}
 
-			const [profile, expenseRatio] = await Promise.all([
-				rollUpProfile(entry.symbol, look),
+			const [etfClass, expenseRatio] = await Promise.all([
+				findEtfShareClass(entry.symbol),
 				getMutualFundExpenseRatio(entry.symbol)
 			]);
+			const etfProfile = etfClass ? await getFundProfile(etfClass) : null;
+			const profile =
+				etfProfile?.status === "etf" ? etfProfile : await rollUpProfile(entry.symbol, look);
 
 			if (profile) {
 				profiles.set(entry.symbol, { ...profile, expenseRatio });

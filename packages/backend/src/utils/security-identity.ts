@@ -79,7 +79,7 @@ export const matchesRegisteredName = (
 };
 
 /** SEC names carry suffixes like "/DE/", "/CAN/", "LTD/CN" or "\PA\". */
-const stripStateSuffixes = (name: string) => {
+export const stripStateSuffixes = (name: string) => {
 	let result = name;
 
 	for (let previous = ""; previous !== result; ) {

@@ -19,9 +19,15 @@ const REQUEST_TIMEOUT_MS = 30 * 1000;
 /** The SEC asks automated clients to identify themselves; config can add contact details. */
 const DEFAULT_USER_AGENT = "etf-portfolio-analyzer";
 
-type Snapshot = { fetchedAt: number; titles: Record<string, string> };
+/** ciks is absent from snapshots cached before it was added; those are fetched again. */
+type Snapshot = {
+	fetchedAt: number;
+	titles: Record<string, string>;
+	ciks?: Record<string, number>;
+};
 
-let memory: { snapshot: Snapshot; map: Map<string, string> } | null = null;
+let memory: { snapshot: Snapshot; map: Map<string, string>; ciks: Map<string, number> } | null =
+	null;
 let pending: Promise<void> | null = null;
 let lastFailureAt = 0;
 
@@ -32,6 +38,15 @@ export const getUsListings = async (): Promise<Map<string, string> | null> => {
 	}
 
 	return memory?.map ?? null;
+};
+
+/** Ticker (as the SEC writes it, BRK-B) → the company's CIK, for its XBRL financials. */
+export const getUsListingCiks = async (): Promise<Map<string, number> | null> => {
+	if (!memory || isDue(memory.snapshot)) {
+		await refresh();
+	}
+
+	return memory?.ciks ?? null;
 };
 
 /**
@@ -51,7 +66,8 @@ export const isUsListing = (
 export const registeredName = (listings: Map<string, string>, symbol: string) =>
 	listings.get(symbol.replace(/\./g, "-"));
 
-const isDue = (snapshot: Snapshot) => Date.now() - snapshot.fetchedAt >= REFRESH_AFTER_MS;
+const isDue = (snapshot: Snapshot) =>
+	!snapshot.ciks || Date.now() - snapshot.fetchedAt >= REFRESH_AFTER_MS;
 
 const refresh = async () => {
 	if (pending) {
@@ -94,7 +110,11 @@ const refresh = async () => {
 };
 
 const remember = (snapshot: Snapshot) => {
-	memory = { snapshot, map: new Map(Object.entries(snapshot.titles)) };
+	memory = {
+		snapshot,
+		map: new Map(Object.entries(snapshot.titles)),
+		ciks: new Map(Object.entries(snapshot.ciks ?? {}))
+	};
 };
 
 const fetchFromSec = async (): Promise<Snapshot | null> => {
@@ -120,19 +140,24 @@ const fetchFromSec = async (): Promise<Snapshot | null> => {
 		// { "0": { cik_str, ticker, title }, "1": … }
 		const payload = (await response.json()) as Record<
 			string,
-			{ ticker?: unknown; title?: unknown }
+			{ ticker?: unknown; title?: unknown; cik_str?: unknown }
 		>;
 		const titles: Record<string, string> = {};
+		const ciks: Record<string, number> = {};
 
 		for (const entry of Object.values(payload)) {
 			if (typeof entry?.ticker === "string" && typeof entry.title === "string") {
 				titles[entry.ticker.toUpperCase()] = entry.title;
+
+				if (typeof entry.cik_str === "number") {
+					ciks[entry.ticker.toUpperCase()] = entry.cik_str;
+				}
 			}
 		}
 
 		logger.info(`[us-listings] Loaded ${Object.keys(titles).length} US tickers from the SEC`);
 
-		return { fetchedAt: Date.now(), titles };
+		return { fetchedAt: Date.now(), titles, ciks };
 	} catch (error) {
 		logger.warn(`[us-listings] Failed to load SEC tickers: ${describe(error)}`);
 		return null;

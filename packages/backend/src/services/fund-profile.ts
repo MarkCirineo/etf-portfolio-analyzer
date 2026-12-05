@@ -33,6 +33,8 @@ export type FundProfile = {
 	 * of it; a look-through profile may only know them for the funds it holds that are ETFs.
 	 */
 	valuationCoverage?: number;
+	/** Percent of the fund the weighted market cap describes, when it differs from the above. */
+	marketCapCoverage?: number;
 	/** FactSet's economic sectors ("Finance", "Electronic Technology", …), as the provider reports them. */
 	sectors: Breakdown;
 	countries: Breakdown;

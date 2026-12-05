@@ -18,6 +18,9 @@ export type EtfHolding = {
 	usStyleTicker: boolean;
 	/** ISO country code, from SEC filings; etf.com does not give one per holding. */
 	country?: string | null;
+	/** From SEC filings, which identify each security; etf.com gives neither. */
+	isin?: string | null;
+	cusip?: string | null;
 };
 
 /** Cash, treasuries, swaps and other rows the fund reports without a ticker. */
