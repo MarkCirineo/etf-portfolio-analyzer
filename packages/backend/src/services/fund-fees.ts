@@ -3,14 +3,17 @@ import { redisGetJSON, redisSetJSON } from "@redis";
 import { findFundSeries, secText, type FundSeries } from "@services/fund-filings";
 
 /**
- * Mutual fund expense ratios from the SEC. Since mid-2024 every fund's annual and
- * semi-annual shareholder report (Form N-CSR / N-CSRS) is tagged in XBRL, including each
- * share class's expense ratio for the period (oef:ExpenseRatioPct, annualised). EDGAR
- * extracts the tags of each filing into a small instance document (`*_htm.xml`), which is
- * all that is read here; the report itself can run to tens of megabytes.
+ * Mutual fund expense ratios from the SEC, in the XBRL tags EDGAR extracts from each filing
+ * into an instance document (`*_htm.xml`), which is all that is read here.
  *
- * The ratio includes the fees of any funds the fund holds, so a fund of funds' figure is
- * its whole cost.
+ * First choice is the fee table in the fund's prospectus (Form 485BPOS): each share class's
+ * total annual operating expenses (oef:ExpensesOverAssets), after any fee waiver
+ * (oef:NetExpensesOverAssets). That total includes the fees of the funds a fund holds
+ * ("acquired fund fees"), so a fund of funds' figure is its whole cost, and it is the
+ * figure fund companies quote. RCPTX: 0.50% 12b-1 + 0.15% other + 0.38% underlying funds.
+ *
+ * Fallback is the expense ratio in the latest shareholder report (Form N-CSR / N-CSRS,
+ * oef:ExpenseRatioPct), which covers the fund's own expenses only: 0.66% for RCPTX.
  */
 const FILING_INDEX_URL = "https://www.sec.gov/cgi-bin/browse-edgar";
 const ARCHIVES_URL = "https://www.sec.gov/Archives/edgar/data";
@@ -22,14 +25,18 @@ const HARD_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 const ERROR_TTL_MS = 60 * 60 * 1000;
 /** A trust's report may leave out some of its funds; try this many recent ones. */
 const MAX_FILINGS_TRIED = 3;
-const RECORD_VERSION = 1;
+/** Version 2 reads the prospectus first; version 1's ratios left out underlying funds. */
+const RECORD_VERSION = 2;
+/** A trust's prospectus covers all its funds and runs to megabytes; reuse it across classes. */
+const DOCUMENT_CACHE_MS = 10 * 60 * 1000;
 
 export type FundFeesRecord = {
 	/** "not-found": no shareholder report tags this class's expense ratio. */
 	status: "ok" | "not-found" | "error";
 	/** Percent per year, e.g. 0.04 for VTSAX. */
 	expenseRatio: number | null;
-	/** End of the period the ratio covers. */
+	source?: "prospectus" | "shareholder-report";
+	/** End of the period a shareholder report's ratio covers. */
 	periodEnd: string | null;
 	accession: string | null;
 	fetchedAt: number;
@@ -38,6 +45,7 @@ export type FundFeesRecord = {
 };
 
 const inFlight = new Map<string, Promise<FundFeesRecord>>();
+const documents = new Map<string, { at: number; text: Promise<string> }>();
 
 /** The expense ratio of a mutual fund share class, in percent; null when unknown. */
 export const getMutualFundExpenseRatio = async (symbol: string): Promise<number | null> => {
@@ -97,33 +105,39 @@ const getFeesRecord = async (series: FundSeries): Promise<FundFeesRecord> => {
 
 const fetchFees = async (series: FundSeries): Promise<FundFeesRecord> => {
 	try {
-		const filings = await listReports(series.seriesId);
+		for (const filing of await listFilings(series.seriesId, "485BPOS")) {
+			const xml = await readInstance(series, filing.accession);
+			const expenseRatio = xml !== null ? parseProspectusExpenses(xml, series.classId) : null;
 
-		for (const filing of filings.slice(0, MAX_FILINGS_TRIED)) {
-			const folder = `${ARCHIVES_URL}/${series.cik}/${filing.accession.replace(/-/g, "")}`;
-			const index = JSON.parse(await secText(`${folder}/index.json`));
-			const items: { name?: unknown }[] = index?.directory?.item ?? [];
-			const instance = items.find(
-				(item) => typeof item.name === "string" && item.name.endsWith("_htm.xml")
-			);
+			if (expenseRatio !== null) {
+				logger.info(
+					`[fund-fees] ${series.symbol}: expense ratio ${expenseRatio}% from its prospectus of ${filing.filedAt}`
+				);
 
-			if (!instance) {
-				continue;
+				return {
+					status: "ok",
+					expenseRatio,
+					source: "prospectus",
+					periodEnd: null,
+					accession: filing.accession,
+					fetchedAt: Date.now()
+				};
 			}
+		}
 
-			const found = parseExpenseRatio(
-				await secText(`${folder}/${instance.name}`),
-				series.classId
-			);
+		for (const filing of await listFilings(series.seriesId, "N-CSR")) {
+			const xml = await readInstance(series, filing.accession);
+			const found = xml !== null ? parseExpenseRatio(xml, series.classId) : null;
 
 			if (found) {
 				logger.info(
-					`[fund-fees] ${series.symbol}: expense ratio ${found.expenseRatio}% for the period ending ${found.periodEnd}`
+					`[fund-fees] ${series.symbol}: expense ratio ${found.expenseRatio}% for the period ending ${found.periodEnd} (shareholder report)`
 				);
 
 				return {
 					status: "ok",
 					...found,
+					source: "shareholder-report",
 					accession: filing.accession,
 					fetchedAt: Date.now()
 				};
@@ -151,12 +165,48 @@ const fetchFees = async (series: FundSeries): Promise<FundFeesRecord> => {
 	}
 };
 
-/** The fund's shareholder reports, newest first. The type filter also matches N-CSRS. */
-const listReports = async (seriesId: string) => {
+/** The XBRL instance EDGAR extracted from a filing, or null when it has none. */
+const readInstance = async (series: FundSeries, accession: string): Promise<string | null> => {
+	const folder = `${ARCHIVES_URL}/${series.cik}/${accession.replace(/-/g, "")}`;
+	const index = JSON.parse(await secText(`${folder}/index.json`));
+	const items: { name?: unknown }[] = index?.directory?.item ?? [];
+	const instance = items.find(
+		(item) => typeof item.name === "string" && item.name.endsWith("_htm.xml")
+	);
+
+	if (!instance) {
+		return null;
+	}
+
+	const url = `${folder}/${instance.name}`;
+
+	for (const [key, entry] of documents) {
+		if (Date.now() - entry.at >= DOCUMENT_CACHE_MS) {
+			documents.delete(key);
+		}
+	}
+
+	let entry = documents.get(url);
+
+	if (!entry) {
+		entry = { at: Date.now(), text: secText(url) };
+		entry.text.catch(() => documents.delete(url));
+		documents.set(url, entry);
+	}
+
+	return entry.text;
+};
+
+/**
+ * The fund's filings of a type, newest first, at most MAX_FILINGS_TRIED. "N-CSR" also
+ * matches N-CSRS (semi-annual) and amendments.
+ */
+const listFilings = async (seriesId: string, type: "N-CSR" | "485BPOS") => {
+	const pattern = type === "N-CSR" ? /^N-CSRS?(\/A)?$/ : /^485BPOS$/;
 	const url = new URL(FILING_INDEX_URL);
 	url.searchParams.set("action", "getcompany");
 	url.searchParams.set("CIK", seriesId);
-	url.searchParams.set("type", "N-CSR");
+	url.searchParams.set("type", type);
 	url.searchParams.set("owner", "include");
 	url.searchParams.set("count", "10");
 	url.searchParams.set("output", "atom");
@@ -165,16 +215,74 @@ const listReports = async (seriesId: string) => {
 	const filings: { accession: string; filedAt: string }[] = [];
 
 	for (const [, entry] of atom.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
-		const type = entry.match(/<filing-type>([^<]*)/)?.[1] ?? "";
+		const filingType = entry.match(/<filing-type>([^<]*)/)?.[1] ?? "";
 		const accession = entry.match(/<accession-number>([^<]*)/)?.[1];
 		const filedAt = entry.match(/<filing-date>([^<]*)/)?.[1];
 
-		if (/^N-CSRS?(\/A)?$/.test(type) && accession && filedAt) {
+		// The listing repeats a filing once per fund it covers
+		if (
+			pattern.test(filingType) &&
+			accession &&
+			filedAt &&
+			!filings.some((filing) => filing.accession === accession)
+		) {
 			filings.push({ accession, filedAt });
 		}
 	}
 
-	return filings.sort((a, b) => b.filedAt.localeCompare(a.filedAt));
+	return filings.sort((a, b) => b.filedAt.localeCompare(a.filedAt)).slice(0, MAX_FILINGS_TRIED);
+};
+
+/**
+ * A share class's total annual operating expenses from a prospectus's fee table, in
+ * percent: after a fee waiver when the fund has one. The class's facts are the ones whose
+ * context names it on oef:ClassAxis; the context may also name the fund and the document.
+ */
+export const parseProspectusExpenses = (xml: string, classId: string): number | null => {
+	const member = `${classId}Member`;
+	const allowed = new Set(["ClassAxis", "LegalEntityAxis", "DocumentInformationDocumentAxis"]);
+	const classContexts = new Set<string>();
+
+	for (const [, id, body] of xml.matchAll(
+		/<(?:[\w-]+:)?context\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?context>/g
+	)) {
+		const members = Array.from(
+			body.matchAll(
+				/<(?:[\w-]+:)?explicitMember[^>]*dimension="([^"]+)"[^>]*>\s*([^<\s]+)\s*</g
+			),
+			([, dimension, value]) => [dimension.replace(/^.*:/, ""), value.replace(/^.*:/, "")]
+		);
+
+		if (
+			members.some(([dimension, value]) => dimension === "ClassAxis" && value === member) &&
+			members.every(([dimension]) => allowed.has(dimension))
+		) {
+			classContexts.add(id);
+		}
+	}
+
+	const read = (element: string) => {
+		for (const [, attributes, value] of xml.matchAll(
+			new RegExp(`<(?:[\\w-]+:)?${element}\\b([^>]*)>([^<]*)<`, "g")
+		)) {
+			const context = attributes.match(/contextRef="([^"]+)"/)?.[1];
+			const fraction = parseFloat(value.trim());
+			const scale = parseInt(attributes.match(/\bscale="(-?\d+)"/)?.[1] ?? "0", 10);
+
+			if (
+				context &&
+				classContexts.has(context) &&
+				Number.isFinite(fraction) &&
+				fraction >= 0
+			) {
+				return round(fraction * 10 ** scale * 100, 4);
+			}
+		}
+
+		return null;
+	};
+
+	return read("NetExpensesOverAssets") ?? read("ExpensesOverAssets");
 };
 
 /**

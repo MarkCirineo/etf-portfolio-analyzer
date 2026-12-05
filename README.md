@@ -26,7 +26,7 @@ shares of Apple you hold through VTI, QQQ and your own position, combined).
 | ------------------------------ | -------------------------------------------------------------------------------------- | ----------------- |
 | ETF holdings and fund profiles | etf.com, through `packages/etf-scraper` (Alpha Vantage as a US-only fallback)          | refreshed daily   |
 | Mutual fund holdings           | the SEC's Form N-PORT filings: quarterly, about two months old                         | refreshed daily   |
-| Mutual fund fees               | each share class's expense ratio in its SEC shareholder report (N-CSR)                 | refreshed weekly  |
+| Mutual fund fees               | each share class's total expenses in its prospectus's fee table (SEC Form 485BPOS)     | refreshed weekly  |
 | Mutual fund size & valuation   | market caps from weights in Vanguard total-market funds; earnings from SEC XBRL data   | refreshed weekly  |
 | Mutual fund names (search)     | the SEC's mutual fund ticker list and its yearly series and class report               | refreshed weekly  |
 | Prices                         | Finnhub                                                                                | 30 min while open |
