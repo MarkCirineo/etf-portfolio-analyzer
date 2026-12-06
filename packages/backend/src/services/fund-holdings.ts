@@ -11,6 +11,7 @@ import {
 	type FundFilingRecord
 } from "@services/fund-filings";
 import { findFundTickersByName } from "@services/mutual-fund-directory";
+import { resolveStockTickers } from "@services/stock-tickers";
 import { getEtfSymbols } from "@services/symbol-directory";
 import { securityKey } from "@utils/security-identity";
 
@@ -137,9 +138,10 @@ const fromFiling = async (symbol: string): Promise<FundRecord | null> => {
 };
 
 const fromOkFiling = async (filing: FundFilingRecord): Promise<FundRecord> => {
-	const [fundTickers, tickersByName] = await Promise.all([
+	const [fundTickers, tickersByName, tickersByCusip] = await Promise.all([
 		knownFundTickers(),
-		resolveUntickeredFunds(filing.holdings)
+		resolveUntickeredFunds(filing.holdings),
+		resolveStockTickers(filing.holdings)
 	]);
 
 	return {
@@ -147,7 +149,7 @@ const fromOkFiling = async (filing: FundFilingRecord): Promise<FundRecord> => {
 		kind: "mutual-fund",
 		name: filing.seriesName,
 		source: "sec",
-		...splitFilingHoldings(filing.holdings, fundTickers, tickersByName),
+		...splitFilingHoldings(filing.holdings, fundTickers, tickersByName, tickersByCusip),
 		totalRows: filing.holdings.length,
 		asOf: filing.asOf,
 		leveraged: false
@@ -237,7 +239,9 @@ export const splitFilingHoldings = (
 	rows: FilingHolding[],
 	fundTickers: Set<string> | null,
 	/** Tickers for funds the filing names without one. */
-	tickersByName: Map<string, string> = new Map()
+	tickersByName: Map<string, string> = new Map(),
+	/** Tickers for stocks the filing lists by CUSIP alone, by CUSIP. */
+	tickersByCusip: Map<string, string> = new Map()
 ): Pick<FundRecord, "holdings" | "bonds" | "funds" | "nonEquity"> => {
 	const holdings = new Map<string, EtfHolding>();
 	const bonds = new Map<string, BondHolding>();
@@ -278,8 +282,10 @@ export const splitFilingHoldings = (
 		}
 
 		if (category === "EC" || category === "EP") {
-			// Some filers (Vanguard) leave tickers out; the CUSIP still identifies the security
-			const symbol = row.ticker ?? row.cusip ?? row.isin;
+			// Some filers (Vanguard) leave tickers out; one is looked up by CUSIP, and failing
+			// that the CUSIP itself still identifies the security
+			const ticker = row.ticker ?? (row.cusip ? tickersByCusip.get(row.cusip) : undefined);
+			const symbol = ticker ?? row.cusip ?? row.isin;
 
 			if (!symbol) {
 				addOther(row.name, row.weight);
@@ -297,7 +303,7 @@ export const splitFilingHoldings = (
 					symbol,
 					name: row.name,
 					weight: row.weight,
-					usStyleTicker: row.ticker !== null && US_SYMBOL_PATTERN.test(row.ticker),
+					usStyleTicker: ticker !== undefined && US_SYMBOL_PATTERN.test(ticker),
 					country: row.country,
 					isin: row.isin,
 					cusip: row.cusip
