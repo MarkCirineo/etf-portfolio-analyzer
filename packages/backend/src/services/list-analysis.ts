@@ -1,6 +1,9 @@
 import type { ListContent } from "@db/tables/List";
-import { getEtfHoldings, type EtfHoldingsRecord } from "@services/etf-holdings";
+import type { EtfHoldingsRecord } from "@services/etf-holdings";
+import { getFundRecord, type BondHolding, type FundRecord } from "@services/fund-holdings";
+import { getMutualFundExpenseRatio } from "@services/fund-fees";
 import { getFundProfile, type FundProfile } from "@services/fund-profile";
+import { findEtfShareClass, rollUpProfile } from "@services/fund-rollup";
 import { getGicsClassifier, type GicsClassifier } from "@services/gics";
 import {
 	buildPortfolioBreakdown,
@@ -8,6 +11,12 @@ import {
 	type BreakdownSet,
 	type PortfolioBreakdown
 } from "@services/portfolio-breakdown";
+import {
+	lookThrough,
+	type FundNode,
+	type HoldingPath,
+	type LookThrough
+} from "@services/look-through";
 import { getUsListings, isUsListing, registeredName } from "@services/us-listings";
 import { getMarketSession } from "@utils/market-hours";
 import { getQuoteSnapshots, type PriceStatus, type QuoteSnapshot } from "@utils/quotes";
@@ -23,7 +32,10 @@ export const MAX_RETURNED_HOLDINGS = 500;
 /** The list's own symbols are priced first: their prices unlock everything else. */
 export const INPUT_PRIORITY = 1000;
 
-export type InputKind = "etf" | "stock" | "unknown";
+export type InputKind = "etf" | "mutual-fund" | "stock" | "unknown";
+
+/** Bonds returned per analysis, largest first; the rest still count toward the totals. */
+export const MAX_RETURNED_BONDS = 300;
 
 /** One row of the user's list, as they entered it. */
 export type ListInput = {
@@ -41,22 +53,52 @@ export type ListInput = {
 	holdingsAsOf: string | null;
 	leveraged: boolean;
 	/**
-	 * Percent of this ETF's weight the holdings provider actually accounted for. Well under
-	 * 100 means the provider omitted positions (it only reports US-listed tickers, so
-	 * international funds come back badly incomplete) and this fund's look-through is
-	 * partial. Null for anything that is not an ETF.
+	 * Percent of this fund's weight the holdings data actually accounted for, through every
+	 * fund it holds. Well under 100 means positions were omitted (Alpha Vantage only
+	 * reports US-listed tickers, so international funds come back badly incomplete) and
+	 * this fund's look-through is partial. Null for anything that is not a fund.
 	 */
 	weightCovered: number | null;
+	/** The fund's name, when the provider gives one (the SEC does; etf.com is not asked). */
+	name: string | null;
+	/**
+	 * The funds this fund holds, and the funds they hold, as looked through: the fund
+	 * itself first, parents before children. Empty for stocks and for funds that hold
+	 * no other funds.
+	 */
+	underlyingFunds: FundNode[];
 	/** Percent per year; null for stocks and when the fund profile is unavailable. */
 	expenseRatio: number | null;
 	distributionYield: number | null;
 };
 
 export type EtfContribution = {
+	/** The fund in the list (an ETF or a mutual fund). */
 	etf: string;
-	/** Percent of the ETF this holding represents. */
+	/** Percent of that fund this holding represents, through every fund it holds. */
 	weight: number;
 	exposure: number;
+	/** The underlying funds it is reached through, largest first; one path of no funds when held directly. */
+	paths: HoldingPath[];
+};
+
+/** A bond the user is exposed to through funds. */
+export type AnalyzedBond = {
+	id: string;
+	/** The issuer ("UNITED STATES TREASURY"). */
+	name: string;
+	/** The issue ("UNITED STATES TREASURY NOTE 4.25% 02-15-28"). */
+	title: string | null;
+	cusip: string | null;
+	type: string;
+	country: string | null;
+	maturityDate: string | null;
+	couponRate: number | null;
+	exposure: number;
+	percentOfPortfolio: number;
+	/** Face (principal) value the exposure amounts to: the bond equivalent of a share count. */
+	faceValue: number | null;
+	viaFunds: { fund: string; exposure: number }[];
 };
 
 /** One security the user is exposed to, directly and/or through ETFs. */
@@ -102,6 +144,15 @@ export type ListAnalysis = {
 	tail: ExposureBucket & { count: number };
 	/** Cash, treasuries, swaps and other identified positions that are not listed equities. */
 	cashAndOther: ExposureBucket & { items: { name: string; exposure: number }[] };
+	/**
+	 * Bonds held through funds whose data itemises them (mutual funds, from SEC filings).
+	 * ETFs' bonds still arrive from etf.com without identifiers and are in cashAndOther.
+	 */
+	bonds: ExposureBucket & {
+		count: number;
+		byType: { name: string; exposure: number; percentOfPortfolio: number }[];
+		items: AnalyzedBond[];
+	};
 	/**
 	 * Portfolio value the holdings data could not account for at all. This is missing
 	 * information, not a position: it is what the provider did not report for each ETF.
@@ -149,15 +200,59 @@ type ExposureEntry = {
 	viaEtfs: EtfContribution[];
 };
 
+type BondEntry = {
+	bond: BondHolding;
+	exposure: number;
+	faceValue: number | null;
+	viaFunds: Map<string, number>;
+};
+
 export const analyzeList = async (content: ListContent): Promise<ListAnalysisResult> => {
 	const entries = parseContent(content);
 	const [records, profileList, listings, gics] = await Promise.all([
-		Promise.all(entries.map((entry) => getEtfHoldings(entry.symbol))),
+		Promise.all(entries.map((entry) => getFundRecord(entry.symbol))),
 		Promise.all(entries.map((entry) => getFundProfile(entry.symbol))),
 		getUsListings(),
 		getGicsClassifier()
 	]);
 	const profiles = new Map(entries.map((entry, index) => [entry.symbol, profileList[index]]));
+	// Funds within funds are followed down to the securities underneath
+	const looks: (LookThrough | null)[] = await Promise.all(
+		entries.map((entry, index) =>
+			records[index].status === "fund"
+				? lookThrough(entry.symbol, records[index])
+				: Promise.resolve(null)
+		)
+	);
+
+	// etf.com has no profile for a mutual fund. One with an ETF share class (VTSAX's VTI)
+	// takes the ETF's; the rest are worked out from their holdings. The fee is the share
+	// class's own, from its SEC shareholder report
+	await Promise.all(
+		entries.map(async (entry, index) => {
+			const look = looks[index];
+
+			if (!look || records[index].kind !== "mutual-fund") {
+				return;
+			}
+
+			if (profiles.get(entry.symbol)?.status === "etf") {
+				return;
+			}
+
+			const [etfClass, expenseRatio] = await Promise.all([
+				findEtfShareClass(entry.symbol),
+				getMutualFundExpenseRatio(entry.symbol)
+			]);
+			const etfProfile = etfClass ? await getFundProfile(etfClass) : null;
+			const profile =
+				etfProfile?.status === "etf" ? etfProfile : await rollUpProfile(entry.symbol, look);
+
+			if (profile) {
+				profiles.set(entry.symbol, { ...profile, expenseRatio });
+			}
+		})
+	);
 
 	// 1. Price the list's own symbols. Everything downstream hangs off these.
 	const inputSymbols = entries.map((entry) => entry.symbol);
@@ -167,6 +262,7 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 	// 2. Spread each input's market value over what it holds.
 	const exposures = new Map<string, ExposureEntry>();
 	const cashItems = new Map<string, number>();
+	const bondEntries = new Map<string, BondEntry>();
 	const unaccountedByInput: { symbol: string; exposure: number; weightMissing: number }[] = [];
 	const inputs: ListInput[] = [];
 	const failedTickers: string[] = [];
@@ -179,6 +275,7 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 
 	entries.forEach((entry, index) => {
 		const record = records[index];
+		const look = looks[index];
 		const quote = inputQuotes.get(entry.symbol);
 		const kind = classifyInput(record);
 		const price = quote?.price ?? null;
@@ -216,58 +313,74 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 			previousClose,
 			dayChange: dayChange === null ? null : round(dayChange, 2),
 			percentOfPortfolio: null,
-			holdingsCount: kind === "etf" ? record.holdings.length : null,
-			holdingsAsOf: kind === "etf" ? record.asOf : null,
-			leveraged: kind === "etf" && record.leveraged,
+			holdingsCount: look ? look.equities.size + look.bonds.size : null,
+			holdingsAsOf: look ? look.oldestAsOf : null,
+			leveraged: look !== null && record.leveraged,
 			weightCovered: null,
-			expenseRatio:
-				kind === "etf" ? (profiles.get(entry.symbol)?.expenseRatio ?? null) : null,
-			distributionYield:
-				kind === "etf" ? (profiles.get(entry.symbol)?.distributionYield ?? null) : null
+			name: record.name,
+			underlyingFunds: look && look.tree.length > 1 ? look.tree : [],
+			expenseRatio: look ? (profiles.get(entry.symbol)?.expenseRatio ?? null) : null,
+			distributionYield: look ? (profiles.get(entry.symbol)?.distributionYield ?? null) : null
 		};
 
 		inputs.push(inputRow);
 
-		if (kind !== "etf") {
+		if (!look) {
 			// Directly held (or unresolvable, treated the same until it resolves). Attached
 			// after every fund is spread, so it can join the right listing of its ticker.
 			directHoldings.push({ symbol: entry.symbol, shares: entry.shares, value });
 			return;
 		}
 
+		// Whatever the data did not report is unknown, not cash. Small gaps are just rounding
+		// and positions too small to carry a weight; large ones mean the data is incomplete
+		// for this fund (or for a fund it holds).
+		const missingWeight = look.missing;
+		inputRow.weightCovered = round(Math.max(100 - missingWeight, 0), 4);
+
 		if (value === null) {
-			// Nothing to spread until the ETF itself has a price
+			// Nothing to spread until the fund itself has a price
 			return;
 		}
 
-		let reportedWeight = 0;
 		const usFund = isUsFund(profiles.get(entry.symbol));
 
-		for (const holding of record.holdings) {
-			const exposure = (value * holding.weight) / 100;
+		for (const { holding, weight, paths } of look.equities.values()) {
+			const exposure = (value * weight) / 100;
 			const aggregate = getOrCreateExposure(exposures, holding.key, holding.symbol);
 			aggregate.usStyleTicker = aggregate.usStyleTicker || holding.usStyleTicker;
 			aggregate.inUsFund = aggregate.inUsFund || usFund;
 			aggregate.viaExposure += exposure;
-			aggregate.viaEtfs.push({ etf: entry.symbol, weight: holding.weight, exposure });
-			reportedWeight += holding.weight;
+			aggregate.viaEtfs.push({ etf: entry.symbol, weight, exposure, paths });
 
 			if (holding.name && !aggregate.name) {
 				aggregate.name = holding.name;
 			}
 		}
 
-		for (const item of record.nonEquity) {
-			addCash(cashItems, item.name, (value * item.weight) / 100);
-			reportedWeight += item.weight;
+		for (const { bond, weight } of look.bonds.values()) {
+			const exposure = (value * weight) / 100;
+			let bondEntry = bondEntries.get(bond.key);
+
+			if (!bondEntry) {
+				bondEntry = { bond, exposure: 0, faceValue: 0, viaFunds: new Map() };
+				bondEntries.set(bond.key, bondEntry);
+			}
+
+			bondEntry.exposure += exposure;
+			bondEntry.faceValue =
+				bondEntry.faceValue === null || bond.facePerDollar === null
+					? null
+					: bondEntry.faceValue + exposure * bond.facePerDollar;
+			bondEntry.viaFunds.set(
+				entry.symbol,
+				(bondEntry.viaFunds.get(entry.symbol) ?? 0) + exposure
+			);
 		}
 
-		inputRow.weightCovered = round(reportedWeight, 4);
-
-		// Whatever the provider did not report is unknown, not cash. Small gaps are just
-		// rounding and positions too small to carry a weight; large ones mean the data is
-		// incomplete for this fund.
-		const missingWeight = 100 - reportedWeight;
+		for (const [name, weight] of look.nonEquity) {
+			addCash(cashItems, name, (value * weight) / 100);
+		}
 
 		if (missingWeight > 0.005) {
 			unaccountedByInput.push({
@@ -377,7 +490,8 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 				.map((via) => ({
 					...via,
 					weight: round(via.weight, 4),
-					exposure: round(via.exposure, 2)
+					exposure: round(via.exposure, 2),
+					paths: via.paths.map((path) => ({ ...path, weight: round(path.weight, 4) }))
 				}))
 		};
 	});
@@ -388,6 +502,7 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 	const cashEntries = Array.from(cashItems.entries()).sort((a, b) => b[1] - a[1]);
 	const cashExposure = cashEntries.reduce((sum, [, exposure]) => sum + exposure, 0);
 	const unaccountedExposure = unaccountedByInput.reduce((sum, item) => sum + item.exposure, 0);
+	const bonds = summarizeBonds(bondEntries, totalValue);
 
 	// 5. Quote bookkeeping for the UI.
 	const requestedSymbols = [...inputPriorities.keys(), ...holdingPriorities.keys()];
@@ -433,6 +548,7 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 			percentOfPortfolio: totalValue > 0 ? round((cashExposure / totalValue) * 100, 4) : 0,
 			items: cashEntries.map(([name, exposure]) => ({ name, exposure: round(exposure, 2) }))
 		},
+		bonds,
 		unaccounted: {
 			exposure: round(unaccountedExposure, 2),
 			percentOfPortfolio:
@@ -445,7 +561,12 @@ export const analyzeList = async (content: ListContent): Promise<ListAnalysisRes
 		breakdown: buildPortfolioBreakdown(
 			inputs.map((input) => ({ symbol: input.symbol, kind: input.kind, value: input.value })),
 			profiles,
-			new Map(entries.map((entry, index) => [entry.symbol, records[index]])),
+			new Map(
+				entries.map((entry, index) => [
+					entry.symbol,
+					flattenedRecord(records[index], looks[index])
+				])
+			),
 			totalValue,
 			gics ? classifySectors(exposures, gics, totalValue) : null
 		),
@@ -481,12 +602,109 @@ const parseContent = (content: ListContent) => {
 	return entries;
 };
 
-const classifyInput = (record: EtfHoldingsRecord): InputKind => {
+const classifyInput = (record: FundRecord): InputKind => {
 	if (record.status === "error") {
 		return "unknown";
 	}
 
-	return record.status === "etf" && record.holdings.length > 0 ? "etf" : "stock";
+	return record.status === "fund" ? (record.kind ?? "etf") : "stock";
+};
+
+/**
+ * A fund's look-through in the shape the portfolio breakdown reads: every security it
+ * reaches, through any fund, at its weight in this fund. Fund overlap is worked out on it,
+ * so two funds that share an underlying fund overlap as they should.
+ */
+const flattenedRecord = (record: FundRecord, look: LookThrough | null): EtfHoldingsRecord => ({
+	status: look ? "etf" : record.status === "error" ? "error" : "not-etf",
+	holdings: look
+		? Array.from(look.equities.values(), ({ holding, weight }) => ({ ...holding, weight }))
+		: [],
+	nonEquity: [],
+	totalRows: record.totalRows,
+	asOf: look?.oldestAsOf ?? record.asOf,
+	leveraged: record.leveraged,
+	source: record.source === "sec" ? null : record.source,
+	fetchedAt: Date.now()
+});
+
+/** N-PORT's categories in plain words; asset-backed categories first, then by issuer. */
+const bondType = (bond: BondHolding): string => {
+	const asset = bond.assetCategory ?? "";
+
+	if (asset === "ABS-MBS") {
+		return "Mortgage-backed";
+	}
+
+	if (asset.startsWith("ABS")) {
+		return "Asset-backed";
+	}
+
+	if (asset === "LON") {
+		return "Loans";
+	}
+
+	switch (bond.issuerCategory) {
+		case "UST":
+			return "US Treasury";
+		case "USGA":
+		case "USGSE":
+			return "US agency";
+		case "MUN":
+			return "Municipal";
+		case "NUSS":
+			return "Foreign government";
+		case "CORP":
+			return "Corporate";
+		default:
+			return "Other bonds";
+	}
+};
+
+const summarizeBonds = (
+	entries: Map<string, BondEntry>,
+	totalValue: number
+): ListAnalysis["bonds"] => {
+	const percent = (exposure: number) =>
+		totalValue > 0 ? round((exposure / totalValue) * 100, 4) : 0;
+	const sorted = Array.from(entries.values()).sort((a, b) => b.exposure - a.exposure);
+	const byType = new Map<string, number>();
+	let total = 0;
+
+	for (const entry of sorted) {
+		const type = bondType(entry.bond);
+		byType.set(type, (byType.get(type) ?? 0) + entry.exposure);
+		total += entry.exposure;
+	}
+
+	return {
+		exposure: round(total, 2),
+		percentOfPortfolio: percent(total),
+		count: sorted.length,
+		byType: Array.from(byType.entries())
+			.sort((a, b) => b[1] - a[1])
+			.map(([name, exposure]) => ({
+				name,
+				exposure: round(exposure, 2),
+				percentOfPortfolio: percent(exposure)
+			})),
+		items: sorted.slice(0, MAX_RETURNED_BONDS).map((entry) => ({
+			id: entry.bond.key,
+			name: entry.bond.name,
+			title: entry.bond.title,
+			cusip: entry.bond.cusip,
+			type: bondType(entry.bond),
+			country: entry.bond.country,
+			maturityDate: entry.bond.maturityDate,
+			couponRate: entry.bond.couponRate,
+			exposure: round(entry.exposure, 2),
+			percentOfPortfolio: percent(entry.exposure),
+			faceValue: entry.faceValue === null ? null : round(entry.faceValue, 2),
+			viaFunds: Array.from(entry.viaFunds.entries())
+				.sort((a, b) => b[1] - a[1])
+				.map(([fund, exposure]) => ({ fund, exposure: round(exposure, 2) }))
+		}))
+	};
 };
 
 /** North American share at or above which a fund's holdings are taken to be US listings. */

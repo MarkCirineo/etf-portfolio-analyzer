@@ -1,7 +1,8 @@
 # ETF Portfolio Analyzer
 
-See what you actually own. Add your brokerage accounts and the ETFs and stocks in each, and
-the app looks through every fund to the thousands of companies underneath: how much of each
+See what you actually own. Add your brokerage accounts and the ETFs, mutual funds and stocks
+in each, and the app looks through every fund (and every fund inside a fund, such as the dozen
+funds a target-date fund holds) to the thousands of companies and bonds underneath: how much of each
 you own in dollars, as a share of your portfolio, and as an estimated share count (how many
 shares of Apple you hold through VTI, QQQ and your own position, combined).
 
@@ -24,10 +25,26 @@ shares of Apple you hold through VTI, QQQ and your own position, combined).
 | Data                           | Source                                                                                 | Cached            |
 | ------------------------------ | -------------------------------------------------------------------------------------- | ----------------- |
 | ETF holdings and fund profiles | etf.com, through `packages/etf-scraper` (Alpha Vantage as a US-only fallback)          | refreshed daily   |
+| Mutual fund holdings           | the SEC's Form N-PORT filings: quarterly, about two months old                         | refreshed daily   |
+| Mutual fund fees               | each share class's total expenses in its prospectus's fee table (SEC Form 485BPOS)     | refreshed weekly  |
+| Mutual fund size & valuation   | market caps from weights in Vanguard total-market funds; earnings from SEC XBRL data   | refreshed weekly  |
+| Mutual fund names (search)     | the SEC's mutual fund ticker list and its yearly series and class report               | refreshed weekly  |
 | Prices                         | Finnhub                                                                                | 30 min while open |
+| Mutual fund prices (NAV)       | Alpha Vantage, once per trading day (its free tier allows 25 calls a day)              | until next NAV    |
 | GICS sectors                   | holdings of Vanguard's US and iShares' global sector funds, matched company by company | refreshed weekly  |
 | Which tickers are US listings  | the SEC's ticker list                                                                  | refreshed weekly  |
 | Ticker search                  | Nasdaq's daily directory of US listings                                                | refreshed daily   |
+
+A fund is looked up on etf.com first and in the SEC's filings second, so ETFs keep their
+etf.com data; holdings that are themselves funds are followed down, up to four levels. Bonds
+held through mutual funds are listed with their face value, the bond equivalent of a share
+count. A mutual fund's geography comes from the country its filing gives for each stock and
+bond, plus the etf.com profile of any ETF it holds, which also brings that ETF's size and
+valuation figures. Stocks it holds directly are sized by their weight in Vanguard's total-market
+index funds, which weight by market cap, and valued on the trailing earnings and book value
+companies file with the SEC (US filers only). A mutual fund with an ETF share class, such as
+VTSAX with VTI, takes the ETF's etf.com profile. Set `sec_user_agent` (`SEC_USER_AGENT`) to
+an app name and contact email, as the SEC asks of automated clients.
 
 Everything is cached in Redis. Exposure to a company is `shares × ETF price × weight`, summed
 over your funds plus any direct position, so it only needs the prices of what you entered.

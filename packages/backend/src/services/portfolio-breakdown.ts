@@ -56,7 +56,7 @@ export type Backtest = {
 /** One priced position as analyzeList sees it. */
 export type PricedInput = {
 	symbol: string;
-	kind: "etf" | "stock" | "unknown";
+	kind: "etf" | "mutual-fund" | "stock" | "unknown";
 	value: number | null;
 };
 
@@ -101,7 +101,7 @@ export const buildPortfolioBreakdown = (
 };
 
 const usableProfile = (profile: FundProfile | undefined): profile is FundProfile => {
-	return profile !== undefined && profile.status === "etf";
+	return profile !== undefined && (profile.status === "etf" || profile.status === "look-through");
 };
 
 /** Spread each fund's value over its breakdown; whatever is left over is unclassified. */
@@ -200,6 +200,16 @@ const computeValuation = (
 	profiles: Map<string, FundProfile>,
 	totalValue: number
 ): PortfolioBreakdown["valuation"] => {
+	// A look-through profile's ratios may describe only part of the fund (the ETFs it holds)
+	const describedValue = (input: PricedInput & { value: number }) =>
+		(input.value * (profiles.get(input.symbol)?.valuationCoverage ?? 100)) / 100;
+	// A mutual fund's market caps can be known for stocks whose P/E is not
+	const capDescribedValue = (input: PricedInput & { value: number }) => {
+		const profile = profiles.get(input.symbol);
+		const coverage = profile?.marketCapCoverage ?? profile?.valuationCoverage ?? 100;
+		return (input.value * coverage) / 100;
+	};
+
 	const harmonic = (pick: (profile: FundProfile) => number | null) => {
 		let weight = 0;
 		let inverse = 0;
@@ -207,10 +217,11 @@ const computeValuation = (
 		for (const input of priced) {
 			const profile = profiles.get(input.symbol);
 			const ratio = profile ? pick(profile) : null;
+			const value = describedValue(input);
 
-			if (ratio !== null && ratio > 0) {
-				weight += input.value;
-				inverse += input.value / ratio;
+			if (ratio !== null && ratio > 0 && value > 0) {
+				weight += value;
+				inverse += value / ratio;
 			}
 		}
 
@@ -225,10 +236,11 @@ const computeValuation = (
 
 	for (const input of priced) {
 		const cap = profiles.get(input.symbol)?.weightedAvgMarketCap ?? null;
+		const value = capDescribedValue(input);
 
-		if (cap !== null && cap > 0) {
-			capWeight += input.value;
-			capSum += input.value * cap;
+		if (cap !== null && cap > 0 && value > 0) {
+			capWeight += value;
+			capSum += value * cap;
 		}
 	}
 

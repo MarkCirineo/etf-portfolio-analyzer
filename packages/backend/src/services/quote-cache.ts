@@ -75,7 +75,9 @@ export const saveQuoteToCache = async (
 	symbol: string,
 	price: number,
 	previousClose: number | null = null,
-	tradedAt: number | null = null
+	tradedAt: number | null = null,
+	/** Overrides the market-hours refresh window (a mutual fund's NAV changes once a day). */
+	staleAfterMs?: number
 ) => {
 	const normalized = normalizeSymbol(symbol);
 
@@ -88,7 +90,7 @@ export const saveQuoteToCache = async (
 		symbol: normalized,
 		price,
 		updatedAt: now,
-		staleAt: now + getQuoteTtlMs(OPEN_MARKET_STALE_MS, new Date(now)),
+		staleAt: now + (staleAfterMs ?? getQuoteTtlMs(OPEN_MARKET_STALE_MS, new Date(now))),
 		tradedAt,
 		previousClose
 	};

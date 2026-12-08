@@ -1,6 +1,9 @@
+import { alphaVantageQuote } from "@api/alphavantage";
 import { finnhubQuote } from "@api/finnhub";
 import logger from "@logger";
+import { isUnlistedMutualFund } from "@services/fund-holdings";
 import { saveQuoteFailure, saveQuoteToCache } from "@services/quote-cache";
+import { getNavTtlMs } from "@utils/market-hours";
 
 /**
  * Finnhub's free tier allows 60 calls/minute, so dispatch a little slower than one per
@@ -15,7 +18,14 @@ const NETWORK_RETRIES = 2;
 const NETWORK_RETRY_DELAY_MS = 500;
 
 type FetchOutcome =
-	| { kind: "ok"; price: number; previousClose: number | null; tradedAt: number | null }
+	| {
+			kind: "ok";
+			price: number;
+			previousClose: number | null;
+			tradedAt: number | null;
+			/** Set for prices that change once a day (mutual fund NAVs). */
+			staleAfterMs?: number;
+	  }
 	| { kind: "rate-limited"; retryAfterMs: number }
 	| { kind: "failed"; reason: string };
 
@@ -128,7 +138,8 @@ const processSymbol = async (symbol: string, priority: number) => {
 					symbol,
 					outcome.price,
 					outcome.previousClose,
-					outcome.tradedAt
+					outcome.tradedAt,
+					outcome.staleAfterMs
 				);
 				break;
 			case "rate-limited":
@@ -160,6 +171,11 @@ const pauseFor = (ms: number) => {
 };
 
 const fetchQuote = async (symbol: string): Promise<FetchOutcome> => {
+	// Finnhub's free tier does not price mutual funds; their NAV comes from Alpha Vantage
+	if (await isUnlistedMutualFund(symbol).catch(() => false)) {
+		return fetchNav(symbol);
+	}
+
 	let lastError = "unknown";
 
 	for (let attempt = 0; attempt <= NETWORK_RETRIES; attempt += 1) {
@@ -197,6 +213,35 @@ const fetchQuote = async (symbol: string): Promise<FetchOutcome> => {
 	}
 
 	return { kind: "failed", reason: `network: ${lastError}` };
+};
+
+/**
+ * A mutual fund's NAV, from Alpha Vantage's GLOBAL_QUOTE. Its free tier allows 25 calls a
+ * day, which is why a NAV is kept until the next one can exist (getNavTtlMs). Running out
+ * is recorded as a failure, not a rate limit: pausing would hold up Finnhub's queue, and
+ * the stale NAV keeps being served meanwhile.
+ */
+const fetchNav = async (symbol: string): Promise<FetchOutcome> => {
+	try {
+		const quote = await alphaVantageQuote(symbol);
+
+		if (quote.kind === "error") {
+			return { kind: "failed", reason: `alphavantage: ${quote.reason}` };
+		}
+
+		return {
+			kind: "ok",
+			price: quote.price,
+			previousClose: quote.previousClose,
+			tradedAt: quote.tradingDay ? Date.parse(`${quote.tradingDay}T20:00:00-05:00`) : null,
+			staleAfterMs: getNavTtlMs(quote.tradingDay)
+		};
+	} catch (error) {
+		return {
+			kind: "failed",
+			reason: `alphavantage: ${error instanceof Error ? error.message : String(error)}`
+		};
+	}
 };
 
 const readRetryAfterMs = (response: Response) => {

@@ -2,6 +2,7 @@
 	import Wallet from "@lucide/svelte/icons/wallet";
 	import { plural, formatCurrency, formatMoney, formatPercent, formatShares } from "$lib/format";
 	import type { AccountSummary, ListAnalysis, ListInput } from "$lib/types";
+	import { isFund } from "$lib/types";
 
 	let {
 		analysis,
@@ -16,8 +17,15 @@
 
 	const inputs = $derived([...analysis.inputs].sort((a, b) => (b.value ?? -1) - (a.value ?? -1)));
 
+	/** Funds whose expense ratio is unknown, left out of the fee total. */
+	const unknownFees = $derived(
+		analysis.inputs
+			.filter((input) => isFund(input.kind) && input.expenseRatio === null)
+			.map((input) => input.symbol)
+	);
+
 	const describe = (input: ListInput) => {
-		if (input.kind === "etf") {
+		if (isFund(input.kind)) {
 			return [
 				input.holdingsCount !== null ? plural(input.holdingsCount, "holding") : null,
 				input.expenseRatio !== null ? `${formatPercent(input.expenseRatio)} fee` : null,
@@ -91,9 +99,11 @@
 						<span class="text-xs font-normal text-muted-foreground">
 							{input.kind === "etf"
 								? "ETF"
-								: input.kind === "stock"
-									? "Stock"
-									: "Unknown"} ·
+								: input.kind === "mutual-fund"
+									? "Mutual fund"
+									: input.kind === "stock"
+										? "Stock"
+										: "Unknown"} ·
 							{formatShares(input.shares, 4)} shares
 						</span>
 					</div>
@@ -118,13 +128,20 @@
 	</ul>
 
 	<div class="mt-auto rounded-xl bg-muted/70 px-3.5 py-3 text-[13px] text-muted-foreground">
-		Weighted expense ratio
-		<span class="font-mono font-semibold tabular-nums text-foreground"
-			>{formatPercent(analysis.breakdown.fees.expenseRatio, 3)}</span
-		>
-		— about
-		<span class="font-mono font-semibold tabular-nums text-foreground"
-			>{formatCurrency(analysis.breakdown.fees.annual)}</span
-		> a year in fund fees.
+		{#if unknownFees.length > 0 && analysis.breakdown.fees.annual === 0}
+			Fund fees aren't available for {unknownFees.join(", ")}.
+		{:else}
+			Weighted expense ratio
+			<span class="font-mono font-semibold tabular-nums text-foreground"
+				>{formatPercent(analysis.breakdown.fees.expenseRatio, 3)}</span
+			>
+			— about
+			<span class="font-mono font-semibold tabular-nums text-foreground"
+				>{formatCurrency(analysis.breakdown.fees.annual)}</span
+			>
+			a year in fund fees{unknownFees.length > 0
+				? `, not counting ${unknownFees.join(", ")}, whose fees aren't available`
+				: ""}.
+		{/if}
 	</div>
 </section>

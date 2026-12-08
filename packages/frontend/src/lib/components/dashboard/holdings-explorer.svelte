@@ -8,7 +8,7 @@
 		formatPrice,
 		formatShares
 	} from "$lib/format";
-	import type { AnalyzedHolding, ListAnalysis, PriceStatus } from "$lib/types";
+	import type { AnalyzedHolding, EtfContribution, ListAnalysis, PriceStatus } from "$lib/types";
 	import Button from "$lib/components/ui/button/button.svelte";
 
 	let {
@@ -91,6 +91,18 @@
 			"foreign-listing": "no US quote",
 			"unconfirmed-listing": "listing unconfirmed"
 		})[status];
+
+	/** ", via RNPGX, RFNGX and 3 more": the underlying funds a holding comes through. */
+	const throughFunds = (via: EtfContribution) => {
+		const named = via.paths.filter((path) => path.funds.length > 0);
+
+		if (named.length === 0) {
+			return "";
+		}
+
+		const shown = named.slice(0, 3).map((path) => path.funds.join(" → "));
+		return `, via ${shown.join(", ")}${named.length > 3 ? " and more" : ""}`;
+	};
 
 	$effect(() => {
 		// A new filter starts from the top of the list again
@@ -247,7 +259,7 @@
 								{#each holding.viaEtfs as via (via.etf)}
 									<span
 										class="rounded-md bg-muted px-2 py-0.5 text-xs"
-										title={`${formatMoney(via.exposure)} through ${via.etf}, ${formatPercent(via.weight)} of the fund`}
+										title={`${formatMoney(via.exposure)} through ${via.etf}, ${formatPercent(via.weight)} of the fund${throughFunds(via)}`}
 										>{via.etf}</span
 									>
 								{/each}
@@ -280,6 +292,27 @@
 							<td colspan="3" class="border-b py-3 pl-3 text-xs"
 								>Beyond the largest 500</td
 							>
+						</tr>
+					{/if}
+					{#if analysis.bonds.exposure > 0}
+						<tr>
+							<td class="border-b py-3 pr-3">
+								<a
+									href="#bonds"
+									class="text-indigo-700 hover:underline dark:text-indigo-300"
+									>Bonds</a
+								>
+							</td>
+							<td class="border-b px-3 py-3 text-right font-mono tabular-nums"
+								>{formatMoney(analysis.bonds.exposure)}</td
+							>
+							<td class="border-b px-3 py-3 font-mono tabular-nums"
+								>{formatPercent(analysis.bonds.percentOfPortfolio)}</td
+							>
+							<td colspan="3" class="border-b py-3 pl-3 text-xs">
+								{formatCount(analysis.bonds.count)} bonds held by your mutual funds,
+								listed below
+							</td>
 						</tr>
 					{/if}
 					{#if analysis.cashAndOther.exposure > 0}

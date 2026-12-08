@@ -11,11 +11,12 @@
 		plural
 	} from "$lib/format";
 	import type { ListAnalysis } from "$lib/types";
+	import { isFund } from "$lib/types";
 
 	let { analysis, accountCount }: { analysis: ListAnalysis; accountCount: number } = $props();
 
 	const breakdown = $derived(analysis.breakdown);
-	const funds = $derived(analysis.inputs.filter((input) => input.kind === "etf").length);
+	const funds = $derived(analysis.inputs.filter((input) => isFund(input.kind)).length);
 	const stocks = $derived(analysis.inputs.length - funds);
 	const securities = $derived(analysis.holdings.length + analysis.tail.count);
 	const coverage = $derived(Math.max(100 - analysis.unaccounted.percentOfPortfolio, 0));
